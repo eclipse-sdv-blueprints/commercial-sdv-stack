@@ -1,5 +1,3 @@
-<!-- Portions of this file were generated with AI assistance (Github Copilot, Claude Opus 5.5). -->
-
 # Commercial Vehicle Use Cases based on Eclipse SDV Software Components
 
 This repository contains artifacts that implement a few use cases that are (not exclusively) relevant for commercial vehicles.
@@ -14,6 +12,60 @@ Use cases currently include:
 The following diagram provides an overview of the components used for the example use cases and their relationship to each other:
 
 ![Top-Level View](./Top%20Level%20View.drawio.svg)
+
+### Services and Networks
+
+The [Docker Compose file](docker-compose.yaml) runs the backend and a simulated vehicle on a single host. Services are grouped into profiles, which are selected using the `--profile` option:
+
+| Compose service | Profiles | Networks | Responsibility |
+| :-------------- | :------- | :------- | :------------- |
+| `dozzle` | `infra` | default | Displays container logs in a browser |
+| `spire-server` | `infra`, `fw-update`, `powertrain` | `backend` | Provides the key material for creating and verifying JWTs |
+| `spire-agent-backend` | `infra`, `fw-update`, `powertrain` | `backend` | Issues JWTs to backend workloads via the SPIFFE Workload API |
+| `spire-agent-vehicle` | `infra`, `fw-update`, `powertrain` | `backend` | Issues JWTs to in-vehicle workloads via the SPIFFE Workload API |
+| `mosquitto` | `infra`, `fw-update`, `powertrain` | `backend`, `vehicle-uprotocol` | Carries Symphony messages and uProtocol communication using MQTT |
+| `symphony-api` | `fw-update` | `backend` | Accepts deployment target specifications in the backend |
+| `symphony-portal` | `fw-update` | `backend` | Provides a read-only view of Symphony targets and deployment progress |
+| `symphony-agent` | `fw-update` | `vehicle-uprotocol` | Reconciles the desired deployment state with the in-vehicle target provider |
+| `ecu-updater` | `fw-update` | `vehicle-uprotocol` | Implements the Symphony target provider operations over uProtocol; keeps firmware deployment state in memory |
+| `fms` | `powertrain` | `backend` | Represents the Fleet Management System; sets powertrain modes and logs vehicle properties events |
+| `databroker` | `powertrain` | `vehicle-uprotocol` | Hosts vehicle information using Eclipse Kuksa and VSS metadata |
+| `vehicle-properties` | `powertrain` | `vehicle-uprotocol` | Makes vehicle properties from the Databroker available as uProtocol events |
+| `powertrain-mode-controller` | `powertrain` | `vehicle-uprotocol` | Exposes uProtocol operations for reading and setting the powertrain mode via the CDA socket |
+| `sovd-cda` | `powertrain` | `vehicle-sovd` | Maps SOVD resources to UDS operations using preprocessed diagnostic definitions |
+| `ecu-sim` | `powertrain` | `vehicle-sovd` | Simulates a DoIP-connected ECU, including powertrain mode read/write operations |
+
+The networks model logical boundaries between backend communication, in-vehicle uProtocol services and vehicle diagnostics. They do not represent a production vehicle security architecture.
+
+### Host Ports
+
+| Service | Default host address | Notes |
+| :------ | :------------------- | :---- |
+| Dozzle | http://localhost:8080 | Container list and live logs |
+| Symphony API | http://localhost:8082/v1alpha2/greetings | Returns `Hello from Symphony K8s control plane (S8C)` |
+| Symphony Portal | http://localhost:3000 | Log in as `admin` with an empty password |
+| ECU Simulator control API | http://localhost:8181 | Host port configurable via `SIM_CONTROL_PORT` |
+| Kuksa Databroker | `localhost:55555` | gRPC endpoint, not a browser UI |
+| MQTT broker | `localhost:1883` | MQTT endpoint, not a browser UI |
+
+When using a remote development host or dev container, `localhost` refers to the machine running Docker. Forward the required ports to the machine running your browser instead of making the demo endpoints publicly accessible.
+Host names like `sovd-cda` or `mosquitto` can only be resolved from within the Compose networks.
+
+## Prerequisites
+
+- A development machine with Docker Engine or Docker Desktop running and Docker Compose v2 installed.
+- Git to clone the repository.
+- Bash, `curl` and `jq` to run the scripts and example requests.
+- A browser for Dozzle and the Symphony Portal.
+- Internet access to the GitHub Container Registry (`ghcr.io`) and Docker Hub for pulling container images.
+
+No physical ECU, Kubernetes cluster, local Rust toolchain or local JVM is needed when using the published container images.
+
+### Security Notes
+
+Use a trusted development host only. The stack uses demo credentials, an unsecured (non-TLS) connection to the Kuksa Databroker, and Dozzle as well as the Spire agents mount the host's Docker socket. Do not deploy the configuration unchanged on a public server or in a production vehicle.
+
+The ports listed under [Host Ports](#host-ports) bind to `127.0.0.1` by default. Use `SIM_CONTROL_PORT` to change the ECU Simulator control API's host address or port. The CDA serves SOVD over a [Unix domain socket](#securing-access-to-the-cda).
 
 ## Getting Started
 
@@ -83,6 +135,13 @@ In the Dozzle console you should now see a few additional containers running.
   During your experiments, the portal can used to determine the progress of updates by means of checking the _Targets_.
 
 ### Trigger Firmware Update
+
+* The firmware components to deploy are described in the [target specification](scripts/target.json).
+* Optionally, follow the vehicle-side logs in a second terminal (Dozzle is an alternative log viewer):
+
+  ```bash
+  docker compose --profile infra --profile fw-update logs --follow --tail=50 symphony-agent ecu-updater
+  ```
 
 Now that the infrastructure is up and running, it is time to trigger the update of some ECU firmware images using the Symphony API:
 
@@ -167,38 +226,23 @@ sequenceDiagram
 
 **Note** The ECU Updater in this example use case does not actually deploy any firmware images to any ECU but only maintains some state in memory. In a future extension of the blueprint, the OpenSOVD CDA server might be used to actually perform an ECU update via UDS.
 
-## Building Behind a TLS-Intercepting Proxy
+### Clean Up an Interrupted Run
 
-The local Rust and ECU simulator Dockerfiles accept an optional BuildKit secret
-named `proxy_ca`. Export your organization's trusted root CA as a PEM certificate
-to `config/proxy/ca-cert.crt`, then create `docker-compose.override.yaml`:
+If the script was stopped before it removed the target (e.g. using Ctrl+C), the `ecu-updater-target` remains registered in Symphony. Remove it manually before running the script again:
 
-```yaml
-services:
-  fms:
-    build: &proxy_build
-      secrets: [proxy_ca]
-  vehicle-properties:
-    build: *proxy_build
-  powertrain-mode-controller:
-    build: *proxy_build
-  sovd-cda:
-    build: *proxy_build
-  ecu-sim:
-    build: *proxy_build
-secrets:
-  proxy_ca:
-    file: ./config/proxy/ca-cert.crt
+```bash
+SYMPHONY_BASE_URL=http://localhost:8082/v1alpha2
+SYMPHONY_TOKEN=$(curl --fail-with-body -sS -X POST \
+  -H 'Content-Type: application/json' \
+  --data '{"username":"admin","password":""}' \
+  "$SYMPHONY_BASE_URL/users/auth" | jq -er '.accessToken')
+
+curl --fail-with-body -sS -X DELETE \
+  -H "Authorization: Bearer $SYMPHONY_TOKEN" \
+  "$SYMPHONY_BASE_URL/targets/registry/ecu-updater-target"
 ```
 
-Compose loads this override automatically. Both local files are ignored by Git.
-The CA is installed in the containers' OS trust stores and, for Java, the JVM
-trust stores; TLS verification remains enabled. Builds without the secret retain
-their default trust stores. After rotating the certificate, rebuild with
-`docker compose --profile infra --profile powertrain build --no-cache` because
-BuildKit does not invalidate its cache when secret contents change.
-
-This configures container trust, not Docker daemon trust for image pulls.
+Wait for the target to disappear from the Symphony Portal before retrying.
 
 ## Run the Set Powertrain Mode Use Case
 
@@ -228,7 +272,6 @@ The setting of the powertrain mode can be traced through the system by means of 
   ```
 * The log file of the Powertrain Mode Controller contains entries like these:
   ```log
-  [2026-06-02T09:13:25Z INFO  powertrain] Setting current powertrain mode to SOVD server at http://sovd-cda:20002/vehicle/v15/components/blueprint-ecu/data/powertrain_mode
   [2026-06-02T09:13:25Z INFO  powertrain] Powertrain mode set to: Economy
   ```
 * The log file of the ECU Simulator contains entries like these:
@@ -238,6 +281,20 @@ The setting of the powertrain mode can be traced through the system by means of 
   ```
 
 The FMS, Powertrain Mode Controller and CDA components also log information about the JWTs that are created and validated at _DEBUG_ level.
+
+Some more hints for following the use case:
+
+* To follow the complete chain in a terminal instead of Dozzle, run:
+  ```bash
+  docker compose --profile infra --profile powertrain logs --follow --tail=100 fms powertrain-mode-controller sovd-cda ecu-sim
+  ```
+* The FMS waits five seconds after each completed RPC before requesting the next mode change. The changes continue until the FMS or the stack is stopped.
+* A log entry of the FMS only shows which mode has been requested. Check the ECU Simulator's log for the corresponding `PowerTrain_Mode_Write` request to verify that the change has reached the ECU.
+* Pause the FMS before manually experimenting with the ECU, so that it does not overwrite your changes, and resume it afterwards:
+  ```bash
+  docker compose --profile infra --profile powertrain stop fms
+  docker compose --profile infra --profile powertrain start fms
+  ```
 
 The sequence diagram below shows the flow of messages for setting the current mode on the powertrain ECU:
 
@@ -263,9 +320,7 @@ sequenceDiagram
 ```
 
 1. The _Fleet Managament System_ sets the powertrain mode to _Economy_ by means of a uProtocol RPC call to the _Powertrain Mode Controller_.
-<!-- AI-modified (GitHub Copilot, Claude Opus 5.5) - issue 7: begin -->
-2. The _Powertrain Mode Controller_ sets the powertrain mode to _Economy_ by acquiring a short-lived lock on the ECU and updating the corresponding SOVD entity's data value by means of an HTTP PUT request on the _CDA Server_ (via the CDA's Unix domain socket). The lock is released again afterwards.
-<!-- AI-modified - issue 7: end -->
+2. The _Powertrain Mode Controller_ acquires a short-lived ECU lock and sends an HTTP PUT request over the CDA's Unix socket to set the mode to _Economy_. It then releases the lock.
 3. The _CDA Server_ sets the powertrain mode to _Economy_ by means of invoking the _Powertrain_Mode_Write_ operation on the _Blueprint ECU_ via UDS.
 
 ### Authorization Integration Tests
@@ -303,7 +358,6 @@ This project copy of the upstream CDA testcontainer is modified to better repres
 - creating appropriately named ODX service definitions (by modifying the odx generation scripts)
 - implementing the ecu-sim counterpart to these services (by modifying the ecu-simulation code)
 
-<!-- AI-modified (GitHub Copilot, Claude Opus 5.5) - issue 7: begin -->
 ### Service APIs
 
 - SOVD API: only available via the Unix domain socket `/run/cda/cda.sock` in the `commercial-sdv-stack_cda-sovd-socket` volume (base URI `http://localhost/vehicle/v15`, see [Securing Access to the CDA](#securing-access-to-the-cda))
@@ -360,3 +414,87 @@ A Unix domain socket is a good fit as long as client and CDA share the same kern
 
 **Known limitation:** the CDA's lock endpoints are not subject to the Rego authorization, so any workload with access to the socket and a valid JWT-SVID can acquire an ECU lock.
 <!-- AI-modified - issue 7: end -->
+
+## Stop and Clean Up
+
+If you are running the firmware update use case, finish the script by pressing _Enter_ so that it removes its target. Then stop all components:
+
+```bash
+docker compose --profile infra --profile fw-update --profile powertrain down
+```
+
+This keeps the named volumes (Mosquitto data and logs, Spire agent sockets). To start from a completely fresh environment, also delete these volumes and their contents:
+
+```bash
+docker compose --profile infra --profile fw-update --profile powertrain down --volumes
+```
+
+Neither command deletes any repository files. Note that the ECU Updater's deployment state and the Spire server's workload registrations are not persisted. After the containers have been recreated, run `scripts/register_workloads.sh` again.
+
+## Troubleshooting
+
+Run all commands from the repository root folder. If you have set `SIM_CONTROL_PORT`, keep it set for all Docker Compose commands.
+
+### Check Container Status and Logs
+
+```bash
+docker compose --profile infra --profile fw-update --profile powertrain ps --all
+docker compose --profile infra --profile fw-update --profile powertrain logs --tail=100
+```
+
+Look for exited containers, an unhealthy ECU Simulator or MQTT broker, and repeated connection or authentication errors. The MQTT broker and ECU Simulator have health checks, but a running container alone does not prove that all downstream APIs are ready yet. Transient RPC failures right after startup are therefore normal.
+
+### Docker Is Not Reachable
+
+If `docker version` does not report a server version, start Docker Engine or Docker Desktop and make sure that your user can access the Docker socket. Do not make the socket world-writable to work around access errors.
+
+### Container Images Cannot Be Pulled
+
+Check registry access, your network connection and whether the published images support your host's architecture:
+
+```bash
+docker compose --profile infra --profile fw-update --profile powertrain pull
+```
+
+Alternatively, the images of the blueprint's own components can be built locally, see [uServices](uservices/README.md#building).
+
+### A Port Is Already in Use
+
+Stop the conflicting local service or change the host port mapping. Use `SIM_CONTROL_PORT` for the ECU Simulator control API:
+
+```bash
+export SIM_CONTROL_PORT=127.0.0.1:8182
+docker compose --profile infra --profile powertrain up -d
+```
+
+In this example, use http://localhost:8182 from the host. Changing other host ports requires changes to the Compose file.
+
+### Firmware Target Does Not Reach the ECU Updater
+
+Make sure that the Symphony greeting works and that the target shows up in the Symphony Portal. Then inspect the orchestration chain:
+
+```bash
+docker compose --profile infra --profile fw-update logs --tail=150 symphony-api symphony-agent ecu-updater mosquitto
+```
+
+Check that the Symphony Agent and the ECU Updater are connected to the MQTT broker. Note that the trigger script does not check the HTTP responses of the Symphony API, so the _Press Enter_ prompt also appears if a request has failed. Review the script's output, and check that `jq` is installed and that authentication returned a token.
+
+Only one run of the script should manage the `ecu-updater-target` at a time. Remove a stale target before retrying, see [Clean Up an Interrupted Run](#clean-up-an-interrupted-run).
+
+### Powertrain Modes Do Not Change
+
+```bash
+docker compose --profile infra --profile powertrain logs --tail=150 fms powertrain-mode-controller sovd-cda ecu-sim mosquitto
+```
+
+Check the chain in order: the FMS requests, uProtocol/MQTT connectivity, the controller's SOVD destination, the CDA responses and the simulator's UDS requests. If you have paused the FMS before, resume it using `docker compose --profile infra --profile powertrain start fms`.
+
+If you have changed the ECU's lock, session or variant (see [Example Requests](#example-requests)), go back to the baseline by recreating the simulator and the CDA. This interrupts active diagnostic connections:
+
+```bash
+docker compose --profile infra --profile powertrain up -d --force-recreate ecu-sim sovd-cda
+```
+
+### Report an Issue
+
+Open an [issue](https://github.com/eclipse-sdv-blueprints/commercial-sdv-stack/issues) and include your host OS and architecture, the Docker and Compose versions, the failing step, the container status and relevant log excerpts. Remove tokens, credentials and sensitive vehicle data before sharing any output.

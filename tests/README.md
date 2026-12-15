@@ -208,9 +208,9 @@ cargo test --test offline -- --ignored --test-threads=1
 | `modified_image_gets_no_identity` | Rogue container (unregistered Docker image) shares the vehicle agent socket and asks for a JWT-SVID | `PermissionDenied: no identity issued` — no SVID |
 | `offline_cached_accepted_expired_rejected` | `spire-server` stopped; a pre-minted still-valid token vs. an expired one | cached valid → **ALLOW**; expired → **DENY** (fails securely) |
 
-The attestation test proves SPIRE's dual selector (**Docker image id + `UP_LOCAL_ADDRESS`
-env**, see `scripts/register_workloads.sh`): an image that isn't a registered selector
-gets no identity. The offline test proves the agent validates cached credentials against
+The attestation test verifies that SPIRE denies identity issuance to images whose
+config digest has no matching registration, as configured by [register_workloads.sh](../scripts/register_workloads.sh).
+The offline test proves the agent validates cached credentials against
 its cached JWT bundle while the backend is down, yet still rejects expired ones — and new
 SVID issuance is impossible until the server returns.
 

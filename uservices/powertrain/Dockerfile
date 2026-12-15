@@ -29,7 +29,6 @@ ENV CARGO_UNSTABLE_SPARSE_REGISTRY=true
 # see https://github.com/rust-lang/cargo/issues/10583
 ENV CARGO_NET_GIT_FETCH_WITH_CLI=true
 
-USER root
 RUN cargo install --locked cargo-chef
 WORKDIR /home/rust
 RUN echo "Building for $TARGETARCH"
@@ -40,7 +39,7 @@ RUN cargo chef prepare --recipe-path recipe.json
 
 FROM chef AS builder
 COPY --from=planner /home/rust/recipe.json recipe.json
-RUN cargo chef cook --release --target $BUILDTARGET --package powertrain --recipe-path recipe.json
+RUN cargo chef cook --release --target $BUILDTARGET --recipe-path recipe.json
 COPY . .
 RUN cargo build --release --target $BUILDTARGET --package powertrain
 RUN mv target/${BUILDTARGET}/release/powertrain target/

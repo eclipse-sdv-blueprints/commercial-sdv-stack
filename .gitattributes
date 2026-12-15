@@ -10,7 +10,6 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 #
-# Portions of this file were generated with AI assistance (Github Copilot, Claude Opus 5.5).
 
-# shell scripts are copied into Linux images and executed there
+# Shell scripts run in Linux containers.
 *.sh text eol=lf

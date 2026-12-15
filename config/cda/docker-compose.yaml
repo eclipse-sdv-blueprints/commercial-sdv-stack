@@ -10,7 +10,7 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 #
-# Portions of this file were generated with AI assistance -- GitHub Copilot (Claude Opus 5.5)
+# Portions of this file were generated with AI assistance.
 #
 
 networks:
@@ -303,7 +303,7 @@ services:
       args:
         - SOURCE_DATE_EPOCH=0
         # the SHA of the git ref we use in uservices/cda/Cargo.toml
-        - SOURCE_GIT_SHA=99c60782a6e25f6cff9ba3a3418d0750f936016e
+        - SOURCE_GIT_SHA=38dc3455da3aed3c8d9d69366fd71f899ac794b7
     container_name: cda
     ports:
       - "${CDA_PORT:-20002}:20002"

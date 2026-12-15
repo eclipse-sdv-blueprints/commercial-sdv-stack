@@ -15,5 +15,6 @@
 pub mod open_policy_agent;
 #[cfg(feature = "powertrain")]
 pub mod powertrain;
+pub mod transport_commands;
 
 pub const AUDIENCE_SOVD_CDA: &str = "sovd.cda";

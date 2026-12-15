@@ -11,9 +11,9 @@
 # http://www.eclipse.org/legal/epl-2.0
 #
 # SPDX-License-Identifier: EPL-2.0
-#*******************************************************************************
 #
-#  This script was generated with the help of AI
+# Portions of this file were generated with AI assistance.
+#*******************************************************************************
 
 #  Approves the locally built workload images and registers them with the
 #  SPIRE server.
