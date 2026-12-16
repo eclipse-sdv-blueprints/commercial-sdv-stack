@@ -21,7 +21,7 @@ default = []
 mqtt5 = [ "dep:up-transport-mqtt5" ]
 zenoh = [ "dep:up-transport-zenoh", "dep:zenoh" ]
 powertrain = ["dep:serde", "dep:serde_json"]
-opa = ["dep:clap", "dep:regorus"]
+opa = ["dep:regorus"]
 
 [dependencies]
 backon = { workspace = true }
@@ -29,7 +29,7 @@ clap = { workspace = true, default-features = false, features = [
     "std",
     "derive",
     "env",
-], optional = true }
+] }
 regorus = { workspace = true, optional = true }
 log = { workspace = true }
 serde = { workspace = true, optional = true }

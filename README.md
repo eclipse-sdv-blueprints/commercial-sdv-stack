@@ -31,7 +31,7 @@ The [Docker Compose file](docker-compose.yaml) runs the backend and a simulated 
 | `fms` | `powertrain` | `backend` | Represents the Fleet Management System; sets powertrain modes and logs vehicle properties events |
 | `databroker` | `powertrain` | `vehicle-uprotocol` | Hosts vehicle information using Eclipse Kuksa and VSS metadata |
 | `vehicle-properties` | `powertrain` | `vehicle-uprotocol` | Makes vehicle properties from the Databroker available as uProtocol events |
-| `powertrain-mode-controller` | `powertrain` | `vehicle-uprotocol`, `vehicle-sovd` | Exposes uProtocol operations for reading and setting the powertrain mode via SOVD |
+| `powertrain-mode-controller` | `powertrain` | `vehicle-uprotocol` | Exposes uProtocol operations for reading and setting the powertrain mode via the CDA socket |
 | `sovd-cda` | `powertrain` | `vehicle-sovd` | Maps SOVD resources to UDS operations using preprocessed diagnostic definitions |
 | `ecu-sim` | `powertrain` | `vehicle-sovd` | Simulates a DoIP-connected ECU, including powertrain mode read/write operations |
 
@@ -44,7 +44,6 @@ The networks model logical boundaries between backend communication, in-vehicle 
 | Dozzle | http://localhost:8080 | Container list and live logs |
 | Symphony API | http://localhost:8082/v1alpha2/greetings | Returns `Hello from Symphony K8s control plane (S8C)` |
 | Symphony Portal | http://localhost:3000 | Log in as `admin` with an empty password |
-| SOVD API (CDA) | http://localhost:20002/vehicle/v15 | Host port configurable via `CDA_PORT` |
 | ECU Simulator control API | http://localhost:8181 | Host port configurable via `SIM_CONTROL_PORT` |
 | Kuksa Databroker | `localhost:55555` | gRPC endpoint, not a browser UI |
 | MQTT broker | `localhost:1883` | MQTT endpoint, not a browser UI |
@@ -66,7 +65,7 @@ No physical ECU, Kubernetes cluster, local Rust toolchain or local JVM is needed
 
 Use a trusted development host only. The stack uses demo credentials, an unsecured (non-TLS) connection to the Kuksa Databroker, and Dozzle as well as the Spire agents mount the host's Docker socket. Do not deploy the configuration unchanged on a public server or in a production vehicle.
 
-All ports listed under [Host Ports](#host-ports) are bound to the loopback interface (`127.0.0.1`) only. The host address and port of the CDA and ECU Simulator control APIs can be changed using the `CDA_PORT` and `SIM_CONTROL_PORT` environment variables, see [A Port Is Already in Use](#a-port-is-already-in-use). Review firewall rules and access controls before binding any service to other interfaces.
+The ports listed under [Host Ports](#host-ports) bind to `127.0.0.1` by default. Use `SIM_CONTROL_PORT` to change the ECU Simulator control API's host address or port. The CDA serves SOVD over a [Unix domain socket](#securing-access-to-the-cda).
 
 ## Getting Started
 
@@ -92,6 +91,29 @@ scripts/register_workloads.sh
 ```
 
 After successful workload registration, the use cases can be run as described in the following sections.
+
+### Protecting the SPIFFE Workload API
+
+Workloads trust that the Unix domain socket `/tmp/spire-agent/public/api.sock` leads to the genuine local SPIRE agent.
+To keep that assumption valid, the Docker Compose files enforce the following:
+
+- Only the SPIRE agents mount their socket volume (`spire-agent-backend-socket`, `spire-agent-vehicle-socket`) read-write, so only they can create, replace or remove the socket.
+- Workloads mount the socket volume read-only and with `nocopy`, so they can connect to the socket but cannot replace it or seed the volume with content from their image.
+- Workloads run as dedicated non-root users, drop all Linux capabilities and cannot gain new privileges.
+- Only trusted infrastructure (the SPIRE agents for workload attestation and Dozzle) mounts the Docker socket. Note that mounting `docker.sock` read-only does not make the Docker API read-only.
+
+These rules can be checked without starting any containers by running:
+
+```bash
+scripts/check_socket_hardening.sh
+```
+
+Once the stack is running, the following command additionally verifies the live containers: each workload's socket directory refuses writes, and each workload can still reach its SPIRE agent.
+The optional `--agent-restart` flag also restarts each SPIRE agent and verifies that the workloads reach the recreated socket without being restarted themselves:
+
+```bash
+scripts/check_socket_hardening.sh --runtime [--agent-restart]
+```
 
 ## Run the Deploy Firmware Use Case
 
@@ -238,6 +260,8 @@ Start the required components and services by running:
 docker compose --profile infra --profile powertrain up -d
 ```
 
+**Note** The `fms`, `vehicle-properties`, `powertrain-mode-controller`, `sovd-cda` and `ecu-sim` images are always built from the local sources (`pull_policy: build`), so `up` rebuilds them whenever their sources have changed and takes unchanged images from the build cache. After pulling new changes, run the command above again to rebuild the images and recreate the affected containers.
+
 The setting of the powertrain mode can be traced through the system by means of the container logs, which you can examine in the Dozzle console.
 
 * The log file of the Fleet Management System contains entries like these:
@@ -248,7 +272,6 @@ The setting of the powertrain mode can be traced through the system by means of 
   ```
 * The log file of the Powertrain Mode Controller contains entries like these:
   ```log
-  [2026-06-02T09:13:25Z INFO  powertrain] Setting current powertrain mode to SOVD server at http://sovd-cda:20002/vehicle/v15/components/blueprint-ecu/data/powertrain_mode
   [2026-06-02T09:13:25Z INFO  powertrain] Powertrain mode set to: Economy
   ```
 * The log file of the ECU Simulator contains entries like these:
@@ -297,8 +320,25 @@ sequenceDiagram
 ```
 
 1. The _Fleet Managament System_ sets the powertrain mode to _Economy_ by means of a uProtocol RPC call to the _Powertrain Mode Controller_.
-2. The _Powertrain Mode Controller_ sets the powertrain mode to _Economy_ by updating corresponding SOVD entity's data value by means of an HTTP PUT request on the _CDA Server_.
+2. The _Powertrain Mode Controller_ acquires a short-lived ECU lock and sends an HTTP PUT request over the CDA's Unix socket to set the mode to _Economy_. It then releases the lock.
 3. The _CDA Server_ sets the powertrain mode to _Economy_ by means of invoking the _Powertrain_Mode_Write_ operation on the _Blueprint ECU_ via UDS.
+
+### Authorization Integration Tests
+
+A standalone Cargo crate in [`tests/`](tests/) verifies the stack's authorization model end to end: valid attested workloads succeed, while unauthorized identities, forbidden operations, wrong audiences, and expired or forged credentials all fail closed.
+
+With the stack running and the workloads registered:
+
+```bash
+# From the repository root folder
+docker compose --profile infra --profile powertrain up -d --build
+scripts/register_workloads.sh
+
+cd tests
+cargo test            # runs the whole matrix (use ./run.sh if you have no local Rust toolchain)
+```
+
+See [tests/README.md](tests/README.md) for the full scenario matrix and characterization notes.
 
 ### What's in the Box?
 
@@ -320,30 +360,60 @@ This project copy of the upstream CDA testcontainer is modified to better repres
 
 ### Service APIs
 
-- SOVD API: http://localhost:20002/vehicle/v15
+- SOVD API: only available via the Unix domain socket `/run/cda/cda.sock` in the `commercial-sdv-stack_cda-sovd-socket` volume (base URI `http://localhost/vehicle/v15`, see [Securing Access to the CDA](#securing-access-to-the-cda))
 - ECU Simulator Control API: http://localhost:8181
 
 #### Example Requests
 
+Requests to the SOVD API need to be sent from a container that mounts the socket volume and runs with group `10100` (`sovd-clients`).
+`ACCESS_TOKEN` must be a JWT-SVID with audience `sovd.cda` for a SPIFFE ID that is authorized in [authorization-data.json](config/cda/config/authorization-data.json).
+Writing data or changing modes requires an ECU lock held by the same SPIFFE ID.
+
 ```sh
-ACCESS_TOKEN=$(curl -s -X POST -H "Content-Type: application/json" --data '{"client_id":"test", "client_secret":"secret"}' "http://localhost:20002/vehicle/v15/authorize" | jq -r .access_token)
+sovd_curl() {
+  docker run --rm --user 10003:10100 \
+    -v commercial-sdv-stack_cda-sovd-socket:/run/cda:ro \
+    curlimages/curl -s --unix-socket /run/cda/cda.sock \
+    -H "Authorization: Bearer $ACCESS_TOKEN" "$@"
+}
 
 # retrieve standardized resource collection for ECU (+ variant)
-curl -s -X GET -H "Authorization: Bearer $ACCESS_TOKEN" "http://localhost:20002/vehicle/v15/components/blueprint-ecu" | jq .
+sovd_curl -X GET "http://localhost/vehicle/v15/components/blueprint-ecu"
 
 # force variant detection
-curl -s -X PUT -H "Authorization: Bearer $ACCESS_TOKEN" "http://localhost:20002/vehicle/v15/components/blueprint-ecu"
+sovd_curl -X PUT "http://localhost/vehicle/v15/components/blueprint-ecu"
 
 # acquire component lock
-curl -s -X POST -H "Authorization: Bearer $ACCESS_TOKEN" -H "Content-Type: application/json" --data '{"lock_expiration": 100000}' "http://localhost:20002/vehicle/v15/components/blueprint-ecu/locks"
+sovd_curl -X POST -H "Content-Type: application/json" --data '{"lock_expiration": 100000}' "http://localhost/vehicle/v15/components/blueprint-ecu/locks"
 
 # switch into extended session
-curl -s -X PUT -H "Authorization: Bearer $ACCESS_TOKEN" -H "Content-Type: application/json" --data '{"value": "extended"}' "http://localhost:20002/vehicle/v15/components/blueprint-ecu/modes/session"
+sovd_curl -X PUT -H "Content-Type: application/json" --data '{"value": "extended"}' "http://localhost/vehicle/v15/components/blueprint-ecu/modes/session"
 
 # switch sim to boot variant
 curl -s -X PUT -H "Content-Type: application/json" --data '{"variant": "BOOT"}' "http://localhost:8181/blueprint-ecu/state"
 
 ```
+
+### Securing Access to the CDA
+
+The CDA does not listen on any TCP port. Its SOVD API is only exposed via a Unix domain socket, which is protected by several layers:
+
+- The socket lives in the dedicated `cda-sovd-socket` volume, which is only mounted into `sovd-cda` (read-write) and `powertrain-mode-controller` (read-only).
+- The CDA runs as non-root user `10001` and creates the socket in a `0750` directory with mode `0770`, so only members of group `10100` can connect.
+- Both containers drop all capabilities and run with `no-new-privileges`, and the Powertrain Mode Controller is not attached to the `vehicle-sovd` network.
+- Every request still needs a valid JWT-SVID (audience `sovd.cda`), and access to diagnostic services is authorized by the CDA's Rego policy.
+
+If you have run an earlier version of the stack, recreate the volumes once so that the new socket volume gets the correct ownership: `docker compose --profile infra --profile powertrain down -v`.
+
+A Unix domain socket is a good fit as long as client and CDA share the same kernel. Mutual TLS (using X.509-SVIDs from the same SPIRE deployment) is the better choice when:
+
+- client and CDA run on different hosts, VMs, ECUs or Kubernetes nodes,
+- traffic crosses an untrusted or shared network (e.g. in-vehicle Ethernet backbone, remote diagnostics),
+- stolen bearer tokens must not be usable (mTLS binds the identity to a private key),
+- encryption and mutual authentication in transit are required (e.g. ISO/SAE 21434, UNECE R155).
+
+**Known limitation:** the CDA's lock endpoints are not subject to the Rego authorization, so any workload with access to the socket and a valid JWT-SVID can acquire an ECU lock.
+<!-- AI-modified - issue 7: end -->
 
 ## Stop and Clean Up
 
@@ -363,7 +433,7 @@ Neither command deletes any repository files. Note that the ECU Updater's deploy
 
 ## Troubleshooting
 
-Run all commands from the repository root folder. If you have set the `CDA_PORT` and `SIM_CONTROL_PORT` variables, keep them set for all Docker Compose commands.
+Run all commands from the repository root folder. If you have set `SIM_CONTROL_PORT`, keep it set for all Docker Compose commands.
 
 ### Check Container Status and Logs
 
@@ -390,15 +460,14 @@ Alternatively, the images of the blueprint's own components can be built locally
 
 ### A Port Is Already in Use
 
-Stop the conflicting local service or change the host port mapping. The CDA and ECU Simulator host ports can be configured using environment variables:
+Stop the conflicting local service or change the host port mapping. Use `SIM_CONTROL_PORT` for the ECU Simulator control API:
 
 ```bash
-export CDA_PORT=127.0.0.1:20003
 export SIM_CONTROL_PORT=127.0.0.1:8182
 docker compose --profile infra --profile powertrain up -d
 ```
 
-In this example, use http://localhost:20003/vehicle/v15 and http://localhost:8182 from the host. The service addresses within the Compose networks remain unchanged. Changing other host ports requires changes to the Compose file.
+In this example, use http://localhost:8182 from the host. Changing other host ports requires changes to the Compose file.
 
 ### Firmware Target Does Not Reach the ECU Updater
 

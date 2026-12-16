@@ -18,10 +18,10 @@ publish = { workspace = true }
 
 [dependencies]
 # opensovd cda dependencies
-cda-database = { git = "https://github.com/eclipse-opensovd/classic-diagnostic-adapter.git", rev = "99c60782a6e25f6cff9ba3a3418d0750f936016e" }
-cda-interfaces = { git = "https://github.com/eclipse-opensovd/classic-diagnostic-adapter.git", rev = "99c60782a6e25f6cff9ba3a3418d0750f936016e" }
-cda-plugin-security = { git = "https://github.com/eclipse-opensovd/classic-diagnostic-adapter.git", rev = "99c60782a6e25f6cff9ba3a3418d0750f936016e" }
-opensovd_cda_lib = { git = "https://github.com/eclipse-opensovd/classic-diagnostic-adapter.git", rev = "99c60782a6e25f6cff9ba3a3418d0750f936016e", package = "opensovd-cda" }
+cda-database = { git = "https://github.com/eclipse-opensovd/classic-diagnostic-adapter.git", rev = "38dc3455da3aed3c8d9d69366fd71f899ac794b7" }
+cda-interfaces = { git = "https://github.com/eclipse-opensovd/classic-diagnostic-adapter.git", rev = "38dc3455da3aed3c8d9d69366fd71f899ac794b7" }
+cda-plugin-security = { git = "https://github.com/eclipse-opensovd/classic-diagnostic-adapter.git", rev = "38dc3455da3aed3c8d9d69366fd71f899ac794b7" }
+opensovd_cda_lib = { git = "https://github.com/eclipse-opensovd/classic-diagnostic-adapter.git", rev = "38dc3455da3aed3c8d9d69366fd71f899ac794b7", package = "opensovd-cda" }
 
 async-trait = { workspace = true }
 axum = { version = "0.8.8", default-features = false }

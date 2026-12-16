@@ -9,9 +9,10 @@
  * https://www.apache.org/licenses/LICENSE-2.0
  *
  * SPDX-License-Identifier: Apache-2.0
+ * Portions of this file were generated with AI assistance.
  ********************************************************************************/
 
-use std::{str::FromStr, sync::Arc};
+use std::{path::PathBuf, str::FromStr, sync::Arc};
 
 use clap::Parser;
 use up_rust::{StaticUriProvider, UTransport, UUri};
@@ -47,6 +48,11 @@ pub(crate) struct Cli {
         },
     )]
     sovd_server_base_uri: url::Url,
+    /// The path of a Unix domain socket to use for connecting to the SOVD server.
+    /// If set, all SOVD requests are sent via this socket and the host part of the
+    /// SOVD server base URI is only used for the HTTP Host header.
+    #[arg(long, value_name = "PATH", env = "SOVD_SERVER_UNIX_SOCKET")]
+    sovd_server_unix_socket: Option<PathBuf>,
     /// The resource path on the SOVD server that is used to set the powertrain mode.
     /// This value will be appended to the SOVD server's base URI to form the full URL.
     /// Must be a relative path (i.e. must not start with a slash).
@@ -64,6 +70,24 @@ pub(crate) struct Cli {
         }
     )]
     sovd_powertrain_mode_resource_path: String,
+    /// The resource path on the SOVD server that is used to acquire a lock on the powertrain ECU
+    /// before setting the powertrain mode.
+    /// This value will be appended to the SOVD server's base URI to form the full URL.
+    /// Must be a relative path (i.e. must not start with a slash).
+    #[arg(
+        long,
+        value_name = "PATH",
+        env = "SOVD_POWERTRAIN_LOCK_RESOURCE_PATH",
+        default_value = "components/blueprint-ecu/locks",
+        value_parser = |s: &str| {
+            if s.starts_with('/') {
+                Err(String::from("resource path must be a relative path and must not start with a slash"))
+            } else {
+                Ok(s.to_string())
+            }
+        }
+    )]
+    sovd_powertrain_lock_resource_path: String,
     #[command(flatten)]
     pub opa_config: common::open_policy_agent::OpaConfig,
     #[command(subcommand)]
@@ -75,11 +99,22 @@ impl Cli {
         &self.sovd_server_base_uri
     }
 
+    pub(crate) fn get_sovd_server_unix_socket(&self) -> Option<&PathBuf> {
+        self.sovd_server_unix_socket.as_ref()
+    }
+
     pub(crate) fn get_sovd_powertrain_mode_resource_url(
         &self,
     ) -> Result<url::Url, url::ParseError> {
         self.sovd_server_base_uri
             .join(&self.sovd_powertrain_mode_resource_path)
+    }
+
+    pub(crate) fn get_sovd_powertrain_lock_resource_url(
+        &self,
+    ) -> Result<url::Url, url::ParseError> {
+        self.sovd_server_base_uri
+            .join(&self.sovd_powertrain_lock_resource_path)
     }
 
     pub(crate) fn get_local_uri_provider(

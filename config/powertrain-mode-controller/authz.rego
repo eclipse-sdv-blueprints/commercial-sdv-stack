@@ -10,7 +10,12 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 #
+# Portions of this file were generated with AI assistance.
+#
 package authz
+
+# important to ensure that unknown workloads with no policy are blocked by default!
+default allow := false
 
 allow if {
     # Check if method ID is allowed for given user.

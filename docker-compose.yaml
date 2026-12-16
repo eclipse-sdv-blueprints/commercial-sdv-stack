@@ -10,6 +10,8 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 #
+# Portions of this file were generated with AI assistance (Github Copilot, Claude Opus 5.5).
+#
 
 networks:
   backend:
@@ -27,10 +29,25 @@ volumes:
   mosquitto-logs:
   spire-agent-backend-socket:
   spire-agent-vehicle-socket:
+  cda-sovd-socket:
 
 configs:
   trust-store:
     file: ./config/spire/certs/trusted-certs.pem
+
+# Only the SPIRE Agent may create, replace or remove its Workload API socket.
+x-spire-workload-api-client-mount: &spire-workload-api-client-mount
+  type: volume
+  target: /tmp/spire-agent/public
+  read_only: true
+  volume:
+    nocopy: true
+
+x-unprivileged-workload: &unprivileged-workload
+  cap_drop:
+    - ALL
+  security_opt:
+    - no-new-privileges:true
 
 services:
   dozzle: # https://dozzle.dev/guide/what-is-dozzle
@@ -160,6 +177,7 @@ services:
     profiles:
       - powertrain
     image: ghcr.io/eclipse-sdv-blueprints/commercial-sdv-stack/fms:latest
+    pull_policy: build
     build:
       context: ./uservices
       dockerfile: ./fms/Dockerfile
@@ -171,17 +189,16 @@ services:
       - MQTT_BROKER_URI=mqtt://mosquitto:1883
       - MQTT_CLIENT_ID=fleet-management-system
       - SPIFFE_ENDPOINT_SOCKET=unix:/tmp/spire-agent/public/api.sock
+    <<: *unprivileged-workload
+    user: "10004:10004"
     depends_on:
       mosquitto:
         condition: service_healthy
       spire-agent-backend:
         condition: service_started
     volumes:
-      # the following is needed to talk to the SPIRE Agent's Workload API (via UNIX domain socket)
-      - type: volume
+      - <<: *spire-workload-api-client-mount
         source: spire-agent-backend-socket
-        target: /tmp/spire-agent/public
-        read_only: false
     command: ["mqtt5"]
 
   # IN-VEHICLE SERVICES
@@ -267,6 +284,7 @@ services:
     profiles:
       - powertrain
     image: ghcr.io/eclipse-sdv-blueprints/commercial-sdv-stack/vehicle-properties:latest
+    pull_policy: build
     build:
       context: ./uservices
       dockerfile: ./vehicle-properties/Dockerfile
@@ -279,40 +297,47 @@ services:
       - MQTT_BROKER_URI=mqtt://mosquitto:1883
       - MQTT_CLIENT_ID=vehicle-properties
       - SPIFFE_ENDPOINT_SOCKET=unix:/tmp/spire-agent/public/api.sock
+    <<: *unprivileged-workload
+    user: "10005:10005"
     depends_on:
       - databroker
       - mosquitto
       - spire-agent-vehicle
     volumes:
-      # the following is needed to talk to the SPIRE Agent's Workload API (via UNIX domain socket)
-      - type: volume
+      - <<: *spire-workload-api-client-mount
         source: spire-agent-vehicle-socket
-        target: /tmp/spire-agent/public
-        read_only: false
     command: ["mqtt5"]
   powertrain-mode-controller:
     profiles:
       - powertrain
     image: ghcr.io/eclipse-sdv-blueprints/commercial-sdv-stack/powertrain-mode-controller:latest
+    pull_policy: build
     build:
       context: ./uservices
       dockerfile: ./powertrain/Dockerfile
     networks:
       - vehicle-uprotocol
-      - vehicle-sovd
     environment:
       - UP_LOCAL_ADDRESS=up://vehicle/10301/1/0
       - RUST_LOG=info,powertrain=info
       - MQTT_BROKER_URI=mqtt://mosquitto:1883
       - MQTT_CLIENT_ID=powertrain-mode-controller
-      - SOVD_SERVER_BASE_URI=http://sovd-cda:20002/vehicle/v15/
+      # the host part is only used for the HTTP Host header when connecting via the Unix socket
+      - SOVD_SERVER_BASE_URI=http://localhost/vehicle/v15/
+      - SOVD_SERVER_UNIX_SOCKET=/run/cda/cda.sock
       - SOVD_POWERTRAIN_MODE_RESOURCE_PATH=components/blueprint-ecu/data/powertrain_mode
       - SPIFFE_ENDPOINT_SOCKET=unix:/tmp/spire-agent/public/api.sock
+    # member of the sovd-clients group (GID 10100) which may connect to the CDA Unix socket
+    user: "10002:10100"
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
     depends_on:
       mosquitto:
         condition: service_healthy
       sovd-cda:
-        condition: service_started
+        condition: service_healthy
       spire-agent-vehicle:
         condition: service_started
     volumes:
@@ -320,16 +345,19 @@ services:
         source: ./config/powertrain-mode-controller
         target: /app/config
         read_only: true
-      # the following is needed to talk to the SPIRE Agent's Workload API (via UNIX domain socket)
-      - type: volume
+      - <<: *spire-workload-api-client-mount
         source: spire-agent-vehicle-socket
-        target: /tmp/spire-agent/public
-        read_only: false
+      # the following is needed to talk to the CDA's SOVD API (via UNIX domain socket)
+      - type: volume
+        source: cda-sovd-socket
+        target: /run/cda
+        read_only: true
     command: ["mqtt5"]
   sovd-cda:
     profiles:
       - powertrain
     image: ghcr.io/eclipse-sdv-blueprints/commercial-sdv-stack/opensovd-cda:latest
+    pull_policy: build
     build:
       context: ./uservices
       dockerfile: ./cda/Dockerfile
@@ -337,20 +365,25 @@ services:
       args:
         - SOURCE_DATE_EPOCH=0
         # the SHA of the git ref we use in uservices/cda/Cargo.toml
-        - SOURCE_GIT_SHA=99c60782a6e25f6cff9ba3a3418d0750f936016e
-    ports:
-      - "${CDA_PORT:-127.0.0.1:20002}:20002"
+        - SOURCE_GIT_SHA=38dc3455da3aed3c8d9d69366fd71f899ac794b7
+    # no TCP port: the SOVD API is only exposed via the Unix socket in the cda-sovd-socket volume
     volumes:
       - ./config/cda/config:/app/config:ro
       - ./config/cda/odx:/app/odx:ro
-      # the following is needed to talk to the SPIRE Agent's Workload API (via UNIX domain socket)
-      - type: volume
+      - <<: *spire-workload-api-client-mount
         source: spire-agent-vehicle-socket
-        target: /tmp/spire-agent/public
+      - type: volume
+        source: cda-sovd-socket
+        target: /run/cda
         read_only: false
     hostname: cda
     networks:
       - vehicle-sovd
+    user: "10001:10100"
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
     depends_on:
       spire-agent-vehicle:
         condition: service_started
@@ -360,12 +393,19 @@ services:
       - RUST_LOG=info,cda::spiffe_security_plugin=debug
       - AUTH_REGO_FILE
       - SPIFFE_ENDPOINT_SOCKET=unix:/tmp/spire-agent/public/api.sock
-    command: ["-d", "/app/odx"]
+    command: ["-d", "/app/odx", "--unix-socket", "/run/cda/cda.sock"]
+    healthcheck:
+      test: ["CMD-SHELL", "test -S /run/cda/cda.sock"]
+      interval: 2s
+      timeout: 2s
+      retries: 15
+      start_period: 10s
     restart: unless-stopped
   ecu-sim:
     profiles:
       - powertrain
     image: ghcr.io/eclipse-sdv-blueprints/commercial-sdv-stack/ecu-sim:latest
+    pull_policy: build
     build:
       context: ./ecu-sim
       dockerfile: docker/Dockerfile

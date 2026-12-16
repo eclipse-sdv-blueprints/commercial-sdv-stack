@@ -7,6 +7,8 @@
 # This program and the accompanying materials are made available under the
 # terms of the Apache License Version 2.0 which is available at
 # https://www.apache.org/licenses/LICENSE-2.0
+#
+# Portions of this file were generated with AI assistance.
 
 ARG RUST_VERSION=1.88
 
@@ -47,5 +49,12 @@ COPY --from=builder /tmp/cda /app/opensovd-cda
 COPY --from=builder --chmod=755 /home/rust/cda/entrypoint.sh /app/entrypoint.sh
 COPY --from=builder /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/
 RUN mkdir -p /app/odx
+
+# Non-root CDA user; clients of the SOVD Unix socket must be members of the sovd-clients group
+RUN groupadd --gid 10100 sovd-clients \
+    && useradd --uid 10001 --gid 10100 --no-create-home --shell /usr/sbin/nologin cda \
+    && install -d -m 0750 -o 10001 -g 10100 /run/cda /app/collections /app/journal
+
+USER 10001:10100
 
 ENTRYPOINT ["/app/entrypoint.sh"]

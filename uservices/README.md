@@ -12,7 +12,7 @@ and corresponding implementations based on the [uProtocol Rust Language Library]
 
 ## Building
 
-The container images for the Fleet Management System (`fms`), the Powertrain Mode Controller, the Vehicle Properties service and the OpenSOVD CDA (`sovd-cda`, built from [cda](cda/)) are built from this folder. Pulling the published images is usually sufficient. To build the images locally instead, run the following from the repository root folder:
+Docker Compose builds the Fleet Management System (`fms`), Powertrain Mode Controller, Vehicle Properties service and OpenSOVD CDA (`sovd-cda`, built from [cda](cda/)) from this folder. To build them explicitly, run the following from the repository root folder:
 
 ```bash
 docker compose --profile powertrain build fms powertrain-mode-controller vehicle-properties sovd-cda
