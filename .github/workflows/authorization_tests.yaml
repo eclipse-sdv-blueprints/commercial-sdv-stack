@@ -34,11 +34,9 @@ on:
   push:
     branches:
       - main
-      - hackathon
   pull_request:
     branches:
       - main
-      - hackathon
   workflow_dispatch:
 
 # Only the latest run per ref needs to finish; cancel superseded ones.

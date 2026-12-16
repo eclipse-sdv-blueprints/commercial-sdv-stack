@@ -27,11 +27,9 @@ on:
   push:
     branches:
       - main
-      - hackathon
   pull_request:
     branches:
       - main
-      - hackathon
 
 env:
   RUST_TOOLCHAIN: ${{ vars.RUST_TOOLCHAIN || 'stable' }}
